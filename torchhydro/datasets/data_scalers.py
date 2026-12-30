@@ -143,6 +143,9 @@ class SklearnScaler(object):
         norm_dict = {}
         scaler_type = self.data_cfgs["scaler"]
         for k, v in vars_data.items():
+            if v is None:
+                norm_dict[k] = None
+                continue
             scaler = SCALER_DICT[scaler_type]()
             if v.ndim == 3:
                 # for forcings and outputs
