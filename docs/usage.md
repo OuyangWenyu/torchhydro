@@ -242,6 +242,110 @@ update_cfg(config_data, dpl_args)
 train_and_evaluate(config_data)
 ```
 
+## Training on independent daily floods
+
+Use `EventSegmentDataset` to train on a single basin with observed floods and
+optional simulated rainfall–runoff pairs. The inputs live in memory. A scenario
+shares its source event's real dates. Each sequence gets its own window starts,
+even when consecutive events have no gap. The validation and test series use
+the existing continuous evaluation path.
+
+```python
+from pathlib import Path
+import numpy as np
+import xarray as xr
+from torchhydro.configs.config import default_config_file
+from torchhydro.datasets.event_segments import EventData, plan_event_samples
+from torchhydro.trainers.deep_hydro import DeepHydro
+from torchhydro.trainers.trainer import set_random_seed
+
+
+def daily(start, p, q):
+    dates = np.datetime64(start, "D") + np.arange(len(p))
+    unit = {"units": "mm/day"}
+    return xr.Dataset(
+        {
+            "precipitation": (("basin", "time"), p[None, :], unit),
+            "streamflow": (("basin", "time"), q[None, :], unit),
+        },
+        coords={"basin": ["001"], "time": dates.astype("datetime64[ns]")},
+    )
+
+
+# Synthetic data. Supply a matched rainfall and runoff pair for each scenario.
+t = np.arange(22)
+p = np.where(t % 5 == 0, 10.0, 0.0)
+q = 0.5 + (t % 7) / 4
+observed = {"a": daily("2000-06-01", p, q)}
+augmented = {("a", "a-1"): daily("2000-06-01", p * 1.25, q * 1.1)}
+held_out = daily("2001-01-01", p[::-1], q[::-1])
+
+case = Path("event_run")
+case.mkdir()
+cfg = default_config_file()
+cfg["data_cfgs"].update(
+    dataset="EventSegmentDataset", case_dir=str(case), object_ids=["001"],
+    t_range_train=["2000-01-01", "2001-01-01"], t_range_valid=None,
+    t_range_test=["2001-01-01", "2001-01-23"], scaler="StandardScaler",
+    relevant_cols=["precipitation"], target_cols=["streamflow"],
+    constant_cols=[], hindcast_output_window=0,
+)
+cfg["training_cfgs"].update(
+    device=[-1], epochs=2, save_epoch=1, hindcast_length=10, forecast_length=1,
+    batch_size=12, warmup_length=0, mixed_precision="off", num_workers=0,
+)
+cfg["model_cfgs"].update(
+    model_name="SimpleLSTM",
+    model_hyperparam=dict(input_size=1, hidden_size=8, output_size=1, dr=0.0),
+)
+cfg["evaluation_cfgs"].update(
+    hrwin=0, frwin=1, evaluator=dict(eval_way="once", stride=0),
+    model_loader=dict(load_way="specified", test_epoch=2),
+)
+
+plan = plan_event_samples(cfg, observed, augmented=augmented)
+assert (plan.observed_windows, plan.augmented_windows) == (12, 12)
+set_random_seed(1234)
+trainer = DeepHydro(cfg, event_data=EventData(test=held_out, train=plan))
+trainer.model_train()
+assert trainer.optimizer_steps == plan.optimizer_steps == 4
+prediction, measurements = trainer.model_evaluate()
+```
+
+For separate experiments, use a fresh case directory for each arm.
+
+| Training arm | Plan arguments after `cfg, observed` |
+|---|---|
+| Observations only | No additional arguments |
+| Observations plus scenarios | `augmented=augmented` |
+| Repeat the observations three times | `observed_repeats=3` |
+
+- Use a unique event ID per measured flood and a unique scenario ID per
+  simulated process. Select training events before generating scenarios.
+  Only measured data belong in the continuous evaluation periods.
+- Training, validation and test ranges include the start date and exclude
+  the end date. For example, the 22 observed days from January 1 through
+  January 22 require a January 23 end date. Pass all 22 days in the dataset.
+- Event segments require `warmup_length=0` for training and evaluation.
+  Use `hindcast_length` to include past inputs within each window.
+- Provide daily, nonnegative depth series in mm/day. Each array needs
+  `basin` and `time` dimensions. To use static inputs such as area, provide
+  a dataset indexed by basin in `EventData(attributes=...)`, set
+  `constant_cols`, and include its width in the model input size.
+- Each segment supplies `days - hindcast_length - forecast_length + 1`
+  windows. The plan uses fixed lengths and the default shuffled loader.
+  `plan.starts` contains the offsets before shuffling. `plan.index_digest`
+  identifies the ordered index and its settings. Numerical data provenance
+  remains the caller's responsibility.
+- `plan.optimizer_steps` estimates the full schedule. To track actual updates,
+  pass `on_optimizer_step=callback` to `DeepHydro`. The callback receives the
+  completed step count. Early stopping can reduce the total.
+- Fit `StandardScaler` on training segments only. For evaluation in a fresh
+  process, reuse the same case directory and saved scalers, set
+  `train_mode=False` and `model_cfgs["weight_path"]` to the checkpoint, and
+  construct `EventData` with the held-out series and any static attributes.
+  You can omit the training plan.
+
 ## Conventions and Additional Features
 
 ### Time ranges are left-closed, right-open

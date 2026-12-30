@@ -148,6 +148,9 @@ class DeepHydro(DeepHydroInterface):
         self,
         cfgs: Dict,
         pre_model=None,
+        *,
+        event_data=None,
+        on_optimizer_step=None,
     ):
         """
         Parameters
@@ -158,8 +161,20 @@ class DeepHydro(DeepHydroInterface):
             a pre-trained model, if it is not None,
             we will use its weights to initialize this model
             by default None
+        event_data
+            In-memory EventData for EventSegmentDataset, separate from cfgs.
+        on_optimizer_step
+            Optional callback receiving the completed optimizer step count.
         """
         super().__init__(cfgs)
+        self.event_data = event_data
+        self.on_optimizer_step = on_optimizer_step
+        self.optimizer_steps = 0
+        if (
+            event_data is not None
+            and cfgs["data_cfgs"]["dataset"] != "EventSegmentDataset"
+        ):
+            raise ValueError("event_data requires EventSegmentDataset")
         self.split_validation = validate_split_ranges(self.cfgs)
         # Initialize fabric based on configuration
         self.fabric = create_fabric_wrapper(cfgs.get("training_cfgs", {}))
@@ -249,7 +264,10 @@ class DeepHydro(DeepHydroInterface):
         dataset_name = data_cfgs["dataset"]
 
         if dataset_name in list(datasets_dict.keys()):
-            dataset = datasets_dict[dataset_name](self.cfgs, is_tra_val_te)
+            dataset_factory = datasets_dict[dataset_name]
+            if dataset_name == "EventSegmentDataset":
+                return dataset_factory(self.cfgs, is_tra_val_te, self.event_data)
+            dataset = dataset_factory(self.cfgs, is_tra_val_te)
         else:
             raise NotImplementedError(
                 f"Error the dataset {str(dataset_name)} was not found in the dataset dict. Please add it."
@@ -268,6 +286,15 @@ class DeepHydro(DeepHydroInterface):
             es = EarlyStopper(training_cfgs["patience"])
         criterion = self._get_loss_func(training_cfgs)
         opt = self._get_optimizer(training_cfgs)
+        if self.event_data is not None or self.on_optimizer_step is not None:
+            self.optimizer_steps = 0
+
+            def record_step(optimizer, args, kwargs):
+                self.optimizer_steps += 1
+                if self.on_optimizer_step is not None:
+                    self.on_optimizer_step(self.optimizer_steps)
+
+            opt.register_step_post_hook(record_step)
         scheduler = self._get_scheduler(training_cfgs, opt)
         max_epochs = training_cfgs["epochs"]
         start_epoch = training_cfgs["start_epoch"]

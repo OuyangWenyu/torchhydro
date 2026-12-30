@@ -32,7 +32,7 @@ from torchhydro.datasets.data_sets import (
     FNODataset,
 )
 from torchhydro.datasets.cloud_zarr_lazy_dataset import CloudZarrLazyDataset
-
+from torchhydro.datasets.event_segments import EventSegmentDataset
 
 datasets_dict = {
     "StreamflowDataset": BaseDataset,
@@ -49,6 +49,7 @@ datasets_dict = {
     "FloodEventDataset": FloodEventDataset,
     "FloodEventDplDataset": FloodEventDplDataset,
     "AugmentedFloodEventDataset": AugmentedFloodEventDataset,
+    "EventSegmentDataset": EventSegmentDataset,
     "FloodEventSeq2SeqDataset": FloodEventSeq2SeqDataset,
     "AlphaEarthDataset": AEFDataset,
     "MergedDataset": Camels_merge_AEFDataset,
