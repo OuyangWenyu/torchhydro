@@ -36,9 +36,9 @@ def cfg(tmp_path):
         hindcast_output_window=0,
         case_dir=str(tmp_path),
         object_ids=["001"],
-        t_range_train=["2000-01-01", "2000-12-31"],
+        t_range_train=["2000-01-01", "2001-01-01"],
         t_range_valid=None,
-        t_range_test=["2001-01-01", "2001-01-31"],
+        t_range_test=["2001-01-01", "2001-02-01"],
         relevant_cols=["precipitation"],
         target_cols=["streamflow"],
         constant_cols=[],
@@ -177,6 +177,45 @@ def test_reject_invalid_samples(cfg, observed, augmented, issue):
         cfg["data_cfgs"]["t_range_valid"] = ["2000-06-22", "2000-07-01"]
     with pytest.raises(ValueError):
         plan_event_samples(cfg, observed, augmented=augmented, observed_repeats=repeats)
+
+
+@pytest.mark.parametrize("split", ["valid", "test"])
+def test_adjacent_half_open_ranges(cfg, split):
+    # June 1 belongs only to training, June 12 only to the next split.
+    cfg["data_cfgs"].update(
+        t_range_train=["2000-06-01", "2000-06-12"],
+        t_range_valid=["2000-05-01", "2000-06-01"],
+        t_range_test=["2000-06-12", "2000-07-01"],
+    )
+    plan = plan_event_samples(cfg, {"a": series("2000-06-01", 11)})
+    assert plan.windows == 1
+    data = EventData(series("2000-06-12", 19), plan, valid=series("2000-05-01", 31))
+    EventSegmentDataset(cfg, "train", data)
+    evaluation = EventSegmentDataset(cfg, split, data)
+    np.testing.assert_array_equal(evaluation.series.time, getattr(data, split).time)
+    start, stop = cfg["data_cfgs"][f"t_range_{split}"]
+    # Including the exclusive end date must not silently add another label.
+    extra = series(start, evaluation.nt + 1)
+    assert extra.time.values[-1] == np.datetime64(stop)
+    with pytest.raises(ValueError, match="Observed dates"):
+        EventSegmentDataset(cfg, split, EventData(extra, valid=extra))
+
+
+def test_training_excludes_stop_even_without_a_neighboring_split(cfg):
+    cfg["data_cfgs"]["t_range_train"] = ["2000-06-01", "2000-06-12"]
+    with pytest.raises(ValueError, match="outside the training period"):
+        plan_event_samples(cfg, {"a": series("2000-06-01", 12)})
+
+
+@pytest.mark.parametrize("warmup", [1, -1])
+def test_nonzero_event_warmup_rejected_before_training_and_reload(
+    cfg, observed, warmup
+):
+    cfg["training_cfgs"]["warmup_length"] = warmup
+    with pytest.raises(ValueError, match="warmup_length"):
+        plan_event_samples(cfg, observed)
+    with pytest.raises(ValueError, match="warmup_length"):
+        EventSegmentDataset(cfg, "test", EventData(series("2001-01-01", 31)))
 
 
 def test_changed_settings_require_a_new_plan(cfg, observed):

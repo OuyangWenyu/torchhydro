@@ -47,8 +47,16 @@ class EventData:
     valid: xr.Dataset | None = None
 
 
+def _event_warmup(training):
+    warmup = index(training["warmup_length"])
+    if warmup != 0:
+        raise ValueError("Event segments require warmup_length=0")
+    return warmup
+
+
 def _settings(cfgs):
     data, training = cfgs["data_cfgs"], cfgs["training_cfgs"]
+    warmup = _event_warmup(training)
     if len(data["object_ids"]) != 1:
         raise ValueError("Event segments require one basin")
     if data["min_time_unit"] != "D" or data["min_time_interval"] != 1:
@@ -63,8 +71,7 @@ def _settings(cfgs):
     length = index(training["hindcast_length"]) + index(training["forecast_length"])
     batch_size = index(training["batch_size"])
     epochs = index(training["epochs"]) - index(training["start_epoch"]) + 1
-    warmup = index(training["warmup_length"])
-    if not 0 <= warmup < length or min(batch_size, epochs) < 1:
+    if min(length, batch_size, epochs) < 1:
         raise ValueError("Invalid event window, batch size or epoch range")
     return (
         length,
@@ -116,12 +123,13 @@ def plan_event_samples(
     Each observed key is an event ID. Each augmented key is a pair of
     (source event ID, scenario ID). Supply the actual rainfall and target
     runoff in each dataset. Repeats duplicate the entire observed sequence
-    in mapping order. No sample may cross a segment boundary.
+    in mapping order. No sample may cross a segment boundary. Configured
+    periods include the first day and exclude the stop date. Use zero warmup.
     """
     settings = _settings(cfgs)
     length, batch_size, epochs = settings[:3]
     data_cfgs = cfgs["data_cfgs"]
-    first, last = np.asarray(data_cfgs["t_range_train"], dtype="datetime64[D]")
+    first, stop = np.asarray(data_cfgs["t_range_train"], dtype="datetime64[D]")
     held_out = [
         np.asarray(data_cfgs[key], dtype="datetime64[D]")
         for key in ("t_range_valid", "t_range_test")
@@ -138,9 +146,9 @@ def plan_event_samples(
             raise ValueError("Expected a nonempty source event ID")
         source = _series(series, data_cfgs, key)
         days = source.time.values
-        if days[0] < first or days[-1] > last:
+        if days[0] < first or days[-1] >= stop:
             raise ValueError(f"{key}: outside the training period")
-        if any(days[0] <= end and days[-1] >= start for start, end in held_out):
+        if any(days[0] < end and days[-1] >= start for start, end in held_out):
             raise ValueError(f"{key}: training event overlaps held-out dates")
         if len(days) < length:
             raise ValueError(f"{key}: event shorter than one training window")
@@ -208,14 +216,16 @@ class EventSegmentDataset(BaseDataset):
                 raise ValueError("Missing or stale event sample plan")
             self.series = self.plan.data
         else:
+            _event_warmup(cfgs["training_cfgs"])
             split = getattr(event_data, is_tra_val_te)
             if split is None:
                 raise ValueError(f"Missing observed {is_tra_val_te} data")
             self.series = _series(split, data_cfgs, is_tra_val_te)
-            bounds = np.asarray(
+            first, stop = np.asarray(
                 data_cfgs[f"t_range_{is_tra_val_te}"], dtype="datetime64[D]"
             )
-            if not np.array_equal(self.series.time.values[[0, -1]], bounds):
+            dates = self.series.time.values
+            if dates[0] != first or dates[-1] != stop - np.timedelta64(1, "D"):
                 raise ValueError(f"Observed dates differ from {is_tra_val_te} period")
         self.attributes = None
         if data_cfgs["constant_cols"]:
@@ -253,7 +263,7 @@ class EventSegmentDataset(BaseDataset):
         if self.plan is None:
             return super()._create_lookup_table()
         self.lookup_table = {
-            i: (0, start + self.warmup_length, self.rho + self.horizon)
+            i: (0, start, self.rho + self.horizon)
             for i, start in enumerate(self.plan.starts)
         }
         self.num_samples = self.plan.windows

@@ -285,14 +285,14 @@ case.mkdir()
 cfg = default_config_file()
 cfg["data_cfgs"].update(
     dataset="EventSegmentDataset", case_dir=str(case), object_ids=["001"],
-    t_range_train=["2000-01-01", "2000-12-31"], t_range_valid=None,
-    t_range_test=["2001-01-01", "2001-01-22"], scaler="StandardScaler",
+    t_range_train=["2000-01-01", "2001-01-01"], t_range_valid=None,
+    t_range_test=["2001-01-01", "2001-01-23"], scaler="StandardScaler",
     relevant_cols=["precipitation"], target_cols=["streamflow"],
     constant_cols=[], hindcast_output_window=0,
 )
 cfg["training_cfgs"].update(
     device=[-1], epochs=2, save_epoch=1, hindcast_length=10, forecast_length=1,
-    batch_size=12, mixed_precision="off", num_workers=0,
+    batch_size=12, warmup_length=0, mixed_precision="off", num_workers=0,
 )
 cfg["model_cfgs"].update(
     model_name="SimpleLSTM",
@@ -323,6 +323,11 @@ For separate experiments, use a fresh case directory for each arm.
 - Use a unique event ID per measured flood and a unique scenario ID per
   simulated process. Select training events before generating scenarios.
   Only measured data belong in the continuous evaluation periods.
+- Training, validation and test ranges include the start date and exclude
+  the end date. For example, the 22 observed days from January 1 through
+  January 22 require a January 23 end date. Pass all 22 days in the dataset.
+- Event segments require `warmup_length=0` for training and evaluation.
+  Use `hindcast_length` to include past inputs within each window.
 - Provide daily, nonnegative depth series in mm/day. Each array needs
   `basin` and `time` dimensions. To use static inputs such as area, provide
   a dataset indexed by basin in `EventData(attributes=...)`, set
